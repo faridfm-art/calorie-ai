@@ -1911,7 +1911,83 @@ if($("#cancelFood")) $("#cancelFood").onclick=()=>navigate("dashboard");
 
 /* ---------- FOOD PHOTO / AI ANALYZER ---------- */
 let selectedFoodImage=null, selectedFoodImageData="", currentFoodMode="both";
-function handleFoodImage(file){if(!file)return;if(!file.type.startsWith("image/")){toast("File harus berupa gambar.");return}if(file.size>12*1024*1024){toast("Ukuran foto maksimal 12 MB.");return}selectedFoodImage=file;const r=new FileReader();r.onload=()=>{$("#foodPhotoPreview").src=r.result;$("#foodPhotoPreview").style.display="block";selectedFoodImageData=r.result;$("#foodPhotoMeta").textContent=`Foto dipilih: ${file.name} · ${(file.size/1024/1024).toFixed(2)} MB`};r.readAsDataURL(file)}
+async function handleFoodImage(file){
+  if(!file)return;
+  if(!file.type.startsWith("image/")){toast("File harus berupa gambar.");return}
+  if(file.size>12*1024*1024){toast("Ukuran foto maksimal 12 MB.");return}
+
+  // Compress the selected image to approximately <= 1 MB before sending it to the AI.
+  // This only changes the photo payload; all other analyzer features remain untouched.
+  try{
+    const compressed = await compressFoodImageTo1MB(file);
+    selectedFoodImage = compressed;
+    const r = new FileReader();
+    r.onload=()=>{
+      $("#foodPhotoPreview").src=r.result;
+      $("#foodPhotoPreview").style.display="block";
+      selectedFoodImageData=r.result;
+      $("#foodPhotoMeta").textContent=`Foto dipilih: ${file.name} · ${(compressed.size/1024/1024).toFixed(2)} MB (diperkecil otomatis)`;
+    };
+    r.readAsDataURL(compressed);
+  }catch(err){
+    console.error(err);
+    toast("Foto gagal diproses. Silakan pilih foto lain.");
+  }
+}
+
+function loadFoodImage(file){
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>{
+      const img=new Image();
+      img.onload=()=>resolve(img);
+      img.onerror=()=>reject(new Error("Gambar tidak dapat dibaca."));
+      img.src=reader.result;
+    };
+    reader.onerror=()=>reject(new Error("File tidak dapat dibaca."));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function compressFoodImageTo1MB(file){
+  const TARGET=1024*1024;
+  if(file.size<=TARGET)return file;
+
+  const img=await loadFoodImage(file);
+  const maxSide=Math.min(1800,Math.max(img.naturalWidth,img.naturalHeight));
+  let scale=Math.min(1,maxSide/Math.max(img.naturalWidth,img.naturalHeight));
+  let width=Math.max(1,Math.round(img.naturalWidth*scale));
+  let height=Math.max(1,Math.round(img.naturalHeight*scale));
+
+  const canvas=document.createElement("canvas");
+  const ctx=canvas.getContext("2d",{alpha:false});
+  let quality=.86;
+  let blob=null;
+
+  for(let attempt=0;attempt<8;attempt++){
+    canvas.width=width;
+    canvas.height=height;
+    ctx.clearRect(0,0,width,height);
+    ctx.drawImage(img,0,0,width,height);
+    blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/jpeg",quality));
+    if(blob && blob.size<=TARGET)break;
+
+    if(quality>.55){
+      quality-=.07;
+    }else{
+      width=Math.max(640,Math.round(width*.82));
+      height=Math.max(640,Math.round(height*.82));
+    }
+  }
+
+  if(!blob)throw new Error("Kompresi gambar gagal.");
+
+  return new File(
+    [blob],
+    (file.name.replace(/\.[^.]+$/,"")||"food-photo")+".jpg",
+    {type:"image/jpeg",lastModified:Date.now()}
+  );
+}
 $("#takeFoodPhoto").onclick=()=>$("#foodCamera").click();$("#chooseFoodPhoto").onclick=()=>$("#foodGallery").click();$("#foodCamera").addEventListener("change",e=>handleFoodImage(e.target.files?.[0]));$("#foodGallery").addEventListener("change",e=>handleFoodImage(e.target.files?.[0]));
 $$(".mode button").forEach(b=>b.addEventListener("click",()=>{currentFoodMode=b.dataset.mode;$$('.mode button').forEach(x=>x.classList.toggle('active',x===b));$("#photoField").style.display=currentFoodMode==="text"?"none":"block";$("#textField").style.display=currentFoodMode==="photo"?"none":"block"}));
 
