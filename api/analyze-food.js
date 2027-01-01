@@ -1,15 +1,9 @@
 import multer from "multer";
-import { GoogleGenAI } from "@google/genai";
+import { ai, errorFor, generate } from "../lib/gemini.js";
 
 /* =====================================================
    CONFIG
 ===================================================== */
-
-const MODEL =
-  process.env.GEMINI_MODEL || "gemini-3.5-flash";
-
-const API_KEY =
-  process.env.GEMINI_API_KEY;
 
 const MAX_IMAGE_BYTES = Number(
   process.env.MAX_IMAGE_BYTES ||
@@ -19,16 +13,6 @@ const MAX_IMAGE_BYTES = Number(
 const MAX_OUTPUT_TOKENS = Number(
   process.env.MAX_OUTPUT_TOKENS || 4096
 );
-
-/* =====================================================
-   GEMINI
-===================================================== */
-
-const ai = API_KEY
-  ? new GoogleGenAI({
-      apiKey: API_KEY
-    })
-  : null;
 
 /* =====================================================
    MULTER
@@ -267,6 +251,19 @@ function normalizeData(data) {
   };
 }
 
+/* Jawaban yang terpotong atau bukan JSON dianggap gagal, supaya percobaan berikutnya jalan. */
+function readFood(raw) {
+  const text = String(raw || "");
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+
+  if (start === -1 || end === -1) {
+    throw new Error("Response Gemini bukan JSON valid.");
+  }
+
+  return normalizeData(JSON.parse(text.slice(start, end + 1)));
+}
+
 /* =====================================================
    ANALYZE
 ===================================================== */
@@ -289,7 +286,7 @@ async function analyzeFood(req, res) {
       return res.status(200).end();
     }
 
-    if (!API_KEY || !ai) {
+    if (!ai) {
       return res.status(500).json({
         error:
           "GEMINI_API_KEY belum diset di Vercel Environment Variables."
@@ -398,107 +395,17 @@ ${description || "(tidak ada deskripsi)"}
        GEMINI REQUEST
     ================================================= */
 
-    console.log(
-      `Analyzing food with ${MODEL}`
-    );
-
-    const response =
-      await ai.models.generateContent({
-        model: MODEL,
-
-        contents: [
-          {
-            role: "user",
-            parts
-          }
-        ],
-
+    const normalized = await generate(
+      {
+        contents: [{ role: "user", parts }],
         config: {
-          responseMimeType:
-            "application/json",
-
-          responseJsonSchema:
-            schema,
-
-          maxOutputTokens:
-            MAX_OUTPUT_TOKENS
+          responseMimeType: "application/json",
+          responseJsonSchema: schema,
+          maxOutputTokens: MAX_OUTPUT_TOKENS
         }
-      });
-
-    /* =================================================
-       RESPONSE
-    ================================================= */
-
-    let raw =
-      response.text;
-
-    if (
-      typeof raw === "function"
-    ) {
-      raw = raw();
-    }
-
-    if (
-      raw &&
-      typeof raw.then === "function"
-    ) {
-      raw = await raw;
-    }
-
-    if (
-      !raw ||
-      typeof raw !== "string"
-    ) {
-      throw new Error(
-        "Gemini tidak mengembalikan JSON."
-      );
-    }
-
-    /* =================================================
-       PARSE
-    ================================================= */
-
-    let data;
-
-    try {
-
-      data =
-        JSON.parse(
-          raw.trim()
-        );
-
-    } catch {
-
-      const start =
-        raw.indexOf("{");
-
-      const end =
-        raw.lastIndexOf("}");
-
-      if (
-        start === -1 ||
-        end === -1
-      ) {
-        throw new Error(
-          "Response Gemini bukan JSON valid."
-        );
-      }
-
-      data =
-        JSON.parse(
-          raw.substring(
-            start,
-            end + 1
-          )
-        );
-    }
-
-    /* =================================================
-       NORMALIZE
-    ================================================= */
-
-    const normalized =
-      normalizeData(data);
+      },
+      readFood
+    );
 
     return res.status(200).json(
       normalized
@@ -511,55 +418,10 @@ ${description || "(tidak ada deskripsi)"}
       error
     );
 
-    const message =
-      String(
-        error?.message || ""
-      );
+    const [status, message] = errorFor(error);
 
-    if (
-      /401|UNAUTHENTICATED|API.?KEY|PERMISSION_DENIED/i
-        .test(message)
-    ) {
-      return res.status(401).json({
-        error:
-          "Gemini API key tidak valid atau tidak memiliki akses."
-      });
-    }
-
-    if (
-      /404|NOT_FOUND|model.*not.*found|model.*not.*available/i
-        .test(message)
-    ) {
-      return res.status(500).json({
-        error:
-          `Model "${MODEL}" tidak tersedia.`
-      });
-    }
-
-    if (
-      /429|RESOURCE_EXHAUSTED|quota|rate.?limit/i
-        .test(message)
-    ) {
-      return res.status(429).json({
-        error:
-          "Quota Gemini tercapai."
-      });
-    }
-
-    if (
-      /LIMIT_FILE_SIZE/i
-        .test(message)
-    ) {
-      return res.status(413).json({
-        error:
-          "Foto terlalu besar. Maksimum 12 MB."
-      });
-    }
-
-    return res.status(500).json({
-      error:
-        message ||
-        "Terjadi kesalahan saat menganalisis makanan."
+    return res.status(status).json({
+      error: message
     });
   }
 }
